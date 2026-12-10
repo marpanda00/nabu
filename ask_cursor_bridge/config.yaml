@@ -1,5 +1,5 @@
 name: Ask Cursor Bridge
-version: "0.2.0"
+version: "0.2.1"
 slug: ask_cursor_bridge
 description: Run Cursor cloud agents for phone-finder "ask cursor" requests
 url: https://github.com/marpanda00/nabu

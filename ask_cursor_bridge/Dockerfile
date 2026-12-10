@@ -10,6 +10,6 @@ RUN pip install --no-cache-dir -r /app/requirements.txt
 
 COPY ask_cursor_bridge.py /app/ask_cursor_bridge.py
 COPY run.sh /run.sh
-RUN chmod a+x /run.sh
+RUN sed -i 's/\r$//' /run.sh && chmod a+x /run.sh
 
 CMD ["/run.sh"]
