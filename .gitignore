@@ -1,0 +1,10 @@
+# Secrets and local junk — never commit the API key
+cursor_key.key
+cursor_key.key.txt
+*.key
+.env
+.env.*
+__pycache__/
+*.pyc
+_bridge_*.txt
+.DS_Store
