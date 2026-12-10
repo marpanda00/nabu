@@ -1,0 +1,20 @@
+name: Ask Cursor Bridge
+version: "0.2.0"
+slug: ask_cursor_bridge
+description: Run Cursor cloud agents for phone-finder "ask cursor" requests
+url: https://github.com/marpanda00/nabu
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: auto
+init: false
+homeassistant_api: true
+options:
+  cursor_api_key: ""
+  repo_url: https://github.com/marpanda00/nabu
+  poll_seconds: 2
+schema:
+  cursor_api_key: password
+  repo_url: str
+  poll_seconds: int(1,60)
