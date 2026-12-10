@@ -34,6 +34,7 @@ HA_BUSY = "input_boolean.ask_cursor_busy"
 SPEAKER = "media_player.phone_finder_speaker"
 TTS = "tts.google_translate_en_com"
 DEFAULT_REPO = "https://github.com/marpanda00/nabu"
+DEFAULT_WEATHER_ENTITY = "weather.home"
 MAX_SPEECH = 420
 
 
@@ -72,6 +73,21 @@ def poll_seconds(options: dict[str, Any]) -> float:
         return float(os.environ.get("ASK_CURSOR_POLL_S") or options.get("poll_seconds") or 2)
     except Exception:
         return 2.0
+
+
+def weather_entity(options: dict[str, Any]) -> str:
+    return (
+        os.environ.get("ASK_CURSOR_WEATHER_ENTITY")
+        or str(options.get("weather_entity") or "")
+        or DEFAULT_WEATHER_ENTITY
+    ).strip()
+
+
+def pass_weather_after_bridge(options: dict[str, Any]) -> bool:
+    raw = os.environ.get("ASK_CURSOR_PASS_WEATHER")
+    if raw is not None:
+        return raw.strip().lower() not in ("0", "false", "no", "off")
+    return bool(options.get("pass_weather_after_bridge", True))
 
 
 def strip_prefix(sentence: str) -> str:
@@ -116,14 +132,17 @@ class HaRest:
             body = resp.read().decode("utf-8", "replace")
             return json.loads(body) if body else {}
 
-    def state(self, entity_id: str) -> str:
+    def state_row(self, entity_id: str) -> dict[str, Any]:
         try:
             row = self._request("GET", f"/api/states/{entity_id}")
-            return str(row.get("state") or "")
+            return row if isinstance(row, dict) else {}
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
-                return ""
+                return {}
             raise
+
+    def state(self, entity_id: str) -> str:
+        return str(self.state_row(entity_id).get("state") or "")
 
     def call_service(
         self,
@@ -216,15 +235,19 @@ class HaMcp:
                 return {"raw": text}
         return result
 
-    def state(self, entity_id: str) -> str:
+    def state_row(self, entity_id: str) -> dict[str, Any]:
         payload = self.call("ha_get_state", {"entity_id": entity_id})
         data = payload.get("data", payload) if isinstance(payload, dict) else {}
         if isinstance(data, dict) and "state" in data:
-            return str(data.get("state") or "")
+            return data
         states = data.get("states") if isinstance(data, dict) else None
         if isinstance(states, dict) and entity_id in states:
-            return str(states[entity_id].get("state") or "")
-        return ""
+            row = states[entity_id]
+            return row if isinstance(row, dict) else {}
+        return {}
+
+    def state(self, entity_id: str) -> str:
+        return str(self.state_row(entity_id).get("state") or "")
 
     def call_service(
         self,
@@ -239,6 +262,22 @@ class HaMcp:
         if data:
             args["data"] = data
         return self.call("ha_call_service", args)
+
+
+def weather_summary(ha: Any, entity_id: str) -> str:
+    if not entity_id:
+        return ""
+    row = ha.state_row(entity_id)
+    condition = str(row.get("state") or "").replace("_", " ").strip()
+    if not condition or condition in ("unknown", "unavailable"):
+        return ""
+    attrs = row.get("attributes") if isinstance(row.get("attributes"), dict) else {}
+    parts = [condition]
+    temp = attrs.get("temperature")
+    if temp is not None:
+        unit = attrs.get("temperature_unit") or attrs.get("unit_of_measurement") or ""
+        parts.append(f"{temp}{unit}".strip())
+    return ", ".join(parts)
 
 
 def make_ha_client() -> Any:
@@ -259,7 +298,14 @@ def make_ha_client() -> Any:
     raise SystemExit("No Home Assistant credentials found")
 
 
-def run_cursor(prompt: str, api_key: str, repository: str) -> str:
+def run_cursor(
+    prompt: str,
+    api_key: str,
+    repository: str,
+    ha: Any | None = None,
+    weather_entity_id: str = "",
+    attach_weather_after_bridge: bool = False,
+) -> tuple[str, str]:
     # Windows needs a pipe-discovery workaround for the local SDK bridge client.
     if sys.platform == "win32":
         os.environ.pop("CURSOR_SDK_BRIDGE_BIN", None)
@@ -270,11 +316,10 @@ def run_cursor(prompt: str, api_key: str, repository: str) -> str:
 
     from cursor_sdk import Agent, AgentOptions, Client, CloudAgentOptions, CloudRepository
 
-    instruction = (
+    base_instruction = (
         "You are answering a spoken request from a Home Assistant voice satellite. "
         "Use the nabu repository if files are relevant. Keep the final answer under "
-        "60 words, plain speech, no markdown, no code fences, no bullet lists.\n\n"
-        f"Request: {prompt}"
+        "60 words, plain speech, no markdown, no code fences, no bullet lists."
     )
     options = AgentOptions(
         api_key=api_key,
@@ -285,13 +330,24 @@ def run_cursor(prompt: str, api_key: str, repository: str) -> str:
             skip_reviewer_request=True,
         ),
     )
+    weather_line = ""
     with Client.launch_bridge(workspace=str(ROOT)) as client:
+        if attach_weather_after_bridge and ha is not None and weather_entity_id:
+            weather_line = weather_summary(ha, weather_entity_id)
+        weather_block = ""
+        if weather_line:
+            weather_block = f"\n\nCurrent weather from Home Assistant: {weather_line}."
+        instruction = f"{base_instruction}{weather_block}\n\nRequest: {prompt}"
         result = Agent.prompt(instruction, options, client=client)
     status = getattr(result, "status", None)
     answer = getattr(result, "result", None) or ""
     if status and str(status).lower() not in ("finished", "success", "completed", "ok"):
-        return f"Cursor finished with status {status}. {answer}".strip()
-    return str(answer).strip() or "Cursor returned an empty answer."
+        return (
+            f"Cursor finished with status {status}. {answer}".strip(),
+            weather_line,
+        )
+    text = str(answer).strip() or "Cursor returned an empty answer."
+    return text, weather_line
 
 
 def main() -> None:
@@ -299,6 +355,8 @@ def main() -> None:
     api_key = load_api_key(options)
     repository = repo_url(options)
     delay = poll_seconds(options)
+    wx_entity = weather_entity(options)
+    wx_after = pass_weather_after_bridge(options)
     ha = make_ha_client()
     last = ""
     print(f"ask-cursor bridge ready repo={repository}", flush=True)
@@ -318,11 +376,20 @@ def main() -> None:
             last = raw
             ha.call_service("input_boolean", "turn_on", HA_BUSY)
             try:
-                answer = run_cursor(question, api_key, repository)
+                answer, wx_line = run_cursor(
+                    question,
+                    api_key,
+                    repository,
+                    ha=ha,
+                    weather_entity_id=wx_entity,
+                    attach_weather_after_bridge=wx_after,
+                )
             except Exception as exc:
-                answer = f"Cursor failed: {type(exc).__name__}"
+                answer, wx_line = f"Cursor failed: {type(exc).__name__}", ""
                 traceback.print_exc()
             spoken = speakable(answer)
+            if wx_line and wx_after and wx_line.lower() not in spoken.lower():
+                spoken = speakable(f"{spoken} Weather now: {wx_line}.")
             print(f"answer: {spoken[:160]}", flush=True)
             ha.call_service("input_text", "set_value", HA_REPLY, {"value": spoken[:255]})
             ha.call_service(

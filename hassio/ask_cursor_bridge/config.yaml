@@ -14,7 +14,11 @@ options:
   cursor_api_key: ""
   repo_url: https://github.com/marpanda00/nabu
   poll_seconds: 2
+  weather_entity: weather.home
+  pass_weather_after_bridge: true
 schema:
   cursor_api_key: password
   repo_url: str
   poll_seconds: int(1,60)
+  weather_entity: str
+  pass_weather_after_bridge: bool
