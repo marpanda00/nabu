@@ -1,5 +1,5 @@
 name: Ask Cursor Bridge
-version: "0.2.1"
+version: "0.2.2"
 slug: ask_cursor_bridge
 description: Run Cursor cloud agents for phone-finder "ask cursor" requests
 url: https://github.com/marpanda00/nabu
@@ -14,7 +14,19 @@ options:
   cursor_api_key: ""
   repo_url: https://github.com/marpanda00/nabu
   poll_seconds: 2
+  playback: assist_satellite
+  assist_satellite_entity: assist_satellite.phone_finder
+  speaker_entity: media_player.phone_finder_speaker
+  tts_entity: tts.google_translate_en_com
+  speaker_volume: 0.85
+  announce_preannounce: false
 schema:
   cursor_api_key: password
   repo_url: str
   poll_seconds: int(1,60)
+  playback: list(assist_satellite|media_player)
+  assist_satellite_entity: str
+  speaker_entity: str
+  tts_entity: str
+  speaker_volume: float(0,1)
+  announce_preannounce: bool

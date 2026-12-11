@@ -32,9 +32,12 @@ HA_QUERY = "input_text.ask_cursor_query"
 HA_REPLY = "input_text.ask_cursor_reply"
 HA_BUSY = "input_boolean.ask_cursor_busy"
 SPEAKER = "media_player.phone_finder_speaker"
+SATELLITE = "assist_satellite.phone_finder"
 TTS = "tts.google_translate_en_com"
 DEFAULT_REPO = "https://github.com/marpanda00/nabu"
 MAX_SPEECH = 420
+DEFAULT_PLAYBACK = "assist_satellite"
+DEFAULT_SPEAKER_VOLUME = 0.85
 
 
 def load_options() -> dict[str, Any]:
@@ -72,6 +75,87 @@ def poll_seconds(options: dict[str, Any]) -> float:
         return float(os.environ.get("ASK_CURSOR_POLL_S") or options.get("poll_seconds") or 2)
     except Exception:
         return 2.0
+
+
+def playback_settings(options: dict[str, Any]) -> dict[str, Any]:
+    mode = (
+        os.environ.get("ASK_CURSOR_PLAYBACK")
+        or str(options.get("playback") or "")
+        or DEFAULT_PLAYBACK
+    ).strip()
+    try:
+        volume = float(
+            os.environ.get("ASK_CURSOR_SPEAKER_VOLUME")
+            or options.get("speaker_volume")
+            or DEFAULT_SPEAKER_VOLUME
+        )
+    except Exception:
+        volume = DEFAULT_SPEAKER_VOLUME
+    volume = min(max(volume, 0.0), 1.0)
+    preannounce = options.get("announce_preannounce")
+    if os.environ.get("ASK_CURSOR_PREANNOUNCE") is not None:
+        preannounce = os.environ.get("ASK_CURSOR_PREANNOUNCE", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+    return {
+        "mode": mode,
+        "speaker": (
+            os.environ.get("ASK_CURSOR_SPEAKER")
+            or str(options.get("speaker_entity") or "")
+            or SPEAKER
+        ).strip(),
+        "satellite": (
+            os.environ.get("ASK_CURSOR_SATELLITE")
+            or str(options.get("assist_satellite_entity") or "")
+            or SATELLITE
+        ).strip(),
+        "tts": (
+            os.environ.get("ASK_CURSOR_TTS")
+            or str(options.get("tts_entity") or "")
+            or TTS
+        ).strip(),
+        "volume": volume,
+        "preannounce": bool(preannounce) if preannounce is not None else False,
+    }
+
+
+def speak_answer(ha: Any, spoken: str, options: dict[str, Any]) -> str | None:
+    """Play the answer on the phone finder. Returns an error string on failure."""
+    pb = playback_settings(options)
+    try:
+        if pb["mode"] == "assist_satellite":
+            ha.call_service(
+                "assist_satellite",
+                "announce",
+                pb["satellite"],
+                {"message": spoken, "preannounce": pb["preannounce"]},
+            )
+            return None
+        ha.call_service(
+            "media_player",
+            "volume_set",
+            pb["speaker"],
+            {"volume_level": pb["volume"]},
+        )
+        try:
+            ha.call_service("media_player", "media_unmute", pb["speaker"], {})
+        except Exception:
+            pass
+        ha.call_service(
+            "tts",
+            "speak",
+            pb["tts"],
+            {
+                "media_player_entity_id": pb["speaker"],
+                "message": spoken,
+            },
+        )
+        return None
+    except Exception as exc:
+        return f"Playback failed ({pb['mode']}): {type(exc).__name__}: {exc}"
 
 
 def strip_prefix(sentence: str) -> str:
@@ -325,15 +409,15 @@ def main() -> None:
             spoken = speakable(answer)
             print(f"answer: {spoken[:160]}", flush=True)
             ha.call_service("input_text", "set_value", HA_REPLY, {"value": spoken[:255]})
-            ha.call_service(
-                "tts",
-                "speak",
-                TTS,
-                {
-                    "media_player_entity_id": SPEAKER,
-                    "message": spoken,
-                },
-            )
+            play_err = speak_answer(ha, spoken, options)
+            if play_err:
+                print(play_err, flush=True)
+                ha.call_service(
+                    "input_text",
+                    "set_value",
+                    HA_REPLY,
+                    {"value": play_err[:255]},
+                )
             ha.call_service("input_text", "set_value", HA_QUERY, {"value": ""})
             ha.call_service("input_boolean", "turn_off", HA_BUSY)
         except Exception:
