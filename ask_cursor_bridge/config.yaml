@@ -1,7 +1,10 @@
 name: Ask Cursor Bridge
-version: "0.2.2"
+version: "0.2.3"
 slug: ask_cursor_bridge
-description: Run Cursor cloud agents for phone-finder "ask cursor" requests
+description: >-
+  Run Cursor cloud agents for phone-finder "ask cursor" requests.
+  Say "ask cursor run diagnostics" for automatic speech tests; results appear
+  under the bell icon in the Home Assistant app.
 url: https://github.com/marpanda00/nabu
 arch:
   - amd64

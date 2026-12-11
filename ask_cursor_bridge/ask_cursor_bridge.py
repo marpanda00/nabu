@@ -38,6 +38,17 @@ DEFAULT_REPO = "https://github.com/marpanda00/nabu"
 MAX_SPEECH = 420
 DEFAULT_PLAYBACK = "assist_satellite"
 DEFAULT_SPEAKER_VOLUME = 0.85
+DIAG_TRIGGERS = frozenset(
+    {
+        "run diagnostics",
+        "run diagnostic",
+        "run self test",
+        "self test",
+        "run cursor diagnostics",
+        "cursor diagnostics",
+    }
+)
+NOTIFY_ID = "ask_cursor_diagnostics"
 
 
 def load_options() -> dict[str, Any]:
@@ -158,6 +169,174 @@ def speak_answer(ha: Any, spoken: str, options: dict[str, Any]) -> str | None:
         return f"Playback failed ({pb['mode']}): {type(exc).__name__}: {exc}"
 
 
+def is_diagnostics_request(question: str) -> bool:
+    low = question.strip().lower().strip(" .?!")
+    return low in DIAG_TRIGGERS or low.startswith("run diagn")
+
+
+def post_ha_notification(ha: Any, title: str, message: str) -> None:
+    try:
+        ha.call_service(
+            "persistent_notification",
+            "create",
+            None,
+            {
+                "title": title,
+                "message": message,
+                "notification_id": NOTIFY_ID,
+            },
+        )
+    except Exception as exc:
+        print(f"notification failed: {exc}", flush=True)
+
+
+def format_state_line(ha: Any, entity_id: str) -> str:
+    row = state_row(ha, entity_id)
+    if not row:
+        return f"- {entity_id}: not found"
+    state = row.get("state")
+    attrs = row.get("attributes") if isinstance(row.get("attributes"), dict) else {}
+    extra = []
+    for key in (
+        "friendly_name",
+        "volume_level",
+        "is_volume_muted",
+        "device_class",
+        "supported_features",
+    ):
+        if key in attrs:
+            extra.append(f"{key}={attrs[key]!r}")
+    suffix = f" ({', '.join(extra)})" if extra else ""
+    return f"- {entity_id}: state={state!r}{suffix}"
+
+
+def discover_phone_finder_entities(ha: Any) -> list[str]:
+    if not hasattr(ha, "list_states"):
+        return []
+    found: list[str] = []
+    for row in ha.list_states():
+        eid = str(row.get("entity_id") or "")
+        low = eid.lower()
+        if "phone_finder" in low or "phonefinder" in low:
+            found.append(eid)
+    return sorted(found)
+
+
+def state_row(ha: Any, entity_id: str) -> dict[str, Any] | None:
+    if hasattr(ha, "state_row"):
+        return ha.state_row(entity_id)
+    state = ha.state(entity_id)
+    if not state:
+        return None
+    return {"entity_id": entity_id, "state": state, "attributes": {}}
+
+
+def run_diagnostics(ha: Any, options: dict[str, Any]) -> tuple[str, str]:
+    """Check entities, run announce tests, return (spoken_summary, full_report)."""
+    pb = playback_settings(options)
+    lines = [
+        "Ask Cursor bridge diagnostics",
+        "",
+        "Configured playback:",
+        f"- mode: {pb['mode']}",
+        f"- assist_satellite: {pb['satellite']}",
+        f"- media_player: {pb['speaker']}",
+        f"- tts: {pb['tts']}",
+        f"- speaker_volume: {pb['volume']}",
+        f"- preannounce: {pb['preannounce']}",
+        "",
+        "Entity states:",
+    ]
+    for eid in (pb["satellite"], pb["speaker"], pb["tts"]):
+        lines.append(format_state_line(ha, eid))
+
+    related = discover_phone_finder_entities(ha)
+    if related:
+        lines.extend(["", "Entities matching phone finder:", *[f"- {e}" for e in related]])
+
+    satellite = pb["satellite"]
+    if not state_row(ha, satellite) and related:
+        candidates = [e for e in related if e.startswith("assist_satellite.")]
+        if len(candidates) == 1:
+            satellite = candidates[0]
+            lines.append(
+                f"\nUsing discovered satellite {satellite} for announce tests "
+                f"(update add-on assist_satellite_entity)."
+            )
+
+    lines.extend(["", "Playback tests (watch the phone during the next 15 seconds):"])
+    tests = [
+        ("TTS without chime", False, "Ask Cursor diagnostic. Can you hear this sentence?"),
+        ("chime only check", True, "Chime test."),
+    ]
+    failures = 0
+    for label, preannounce, message in tests:
+        try:
+            ha.call_service(
+                "assist_satellite",
+                "announce",
+                satellite,
+                {"message": message, "preannounce": preannounce},
+            )
+            lines.append(f"- {label}: Home Assistant accepted the command")
+        except Exception as exc:
+            failures += 1
+            lines.append(f"- {label}: FAILED {type(exc).__name__}: {exc}")
+        time.sleep(5)
+
+    speaker = pb["speaker"]
+    sp = state_row(ha, speaker)
+    if sp and isinstance(sp.get("attributes"), dict):
+        attrs = sp["attributes"]
+        if attrs.get("is_volume_muted"):
+            lines.append(f"- {speaker} was muted; trying to unmute.")
+            try:
+                ha.call_service("media_player", "media_unmute", speaker, {})
+            except Exception as exc:
+                lines.append(f"- unmute failed: {exc}")
+        try:
+            ha.call_service(
+                "media_player",
+                "volume_set",
+                speaker,
+                {"volume_level": pb["volume"]},
+            )
+            lines.append(f"- set {speaker} volume to {pb['volume']}")
+        except Exception as exc:
+            lines.append(f"- volume_set failed: {exc}")
+
+    lines.extend(
+        [
+            "",
+            "What your symptoms usually mean:",
+            "- Screen shows Speaking plus end click but no voice: the Assist pipeline",
+            "  TTS audio is silent, or the phone media volume is at zero. Turn volume up",
+            "  on the phone while it says Speaking.",
+            "- If the chime test is audible but the sentence is not: change Text-to-speech",
+            "  under Settings → Voice assistants for this device.",
+            "- If neither test is audible: wrong satellite entity or the phone cannot",
+            "  reach Home Assistant to download speech audio.",
+            "",
+            "Add-on log has the same report. Re-run anytime: say "
+            '"ask cursor run diagnostics".',
+        ]
+    )
+    full = "\n".join(lines)
+    if failures:
+        spoken = (
+            "Diagnostics finished with errors. Open the Home Assistant app, "
+            "tap the bell icon, and read Ask Cursor diagnostics."
+        )
+    else:
+        spoken = (
+            "Diagnostics finished. I ran two speech tests on the phone finder. "
+            "Open the Home Assistant app and tap the bell for the full report."
+        )
+    post_ha_notification(ha, "Ask Cursor diagnostics", full)
+    print(full, flush=True)
+    return spoken, full
+
+
 def strip_prefix(sentence: str) -> str:
     text = sentence.strip()
     low = text.lower()
@@ -201,13 +380,20 @@ class HaRest:
             return json.loads(body) if body else {}
 
     def state(self, entity_id: str) -> str:
+        row = self.state_row(entity_id)
+        return str(row.get("state") or "") if row else ""
+
+    def state_row(self, entity_id: str) -> dict[str, Any] | None:
         try:
-            row = self._request("GET", f"/api/states/{entity_id}")
-            return str(row.get("state") or "")
+            return self._request("GET", f"/api/states/{entity_id}")
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
-                return ""
+                return None
             raise
+
+    def list_states(self) -> list[dict[str, Any]]:
+        rows = self._request("GET", "/api/states")
+        return rows if isinstance(rows, list) else []
 
     def call_service(
         self,
@@ -301,14 +487,27 @@ class HaMcp:
         return result
 
     def state(self, entity_id: str) -> str:
+        row = self.state_row(entity_id)
+        return str(row.get("state") or "") if row else ""
+
+    def state_row(self, entity_id: str) -> dict[str, Any] | None:
         payload = self.call("ha_get_state", {"entity_id": entity_id})
         data = payload.get("data", payload) if isinstance(payload, dict) else {}
         if isinstance(data, dict) and "state" in data:
-            return str(data.get("state") or "")
+            return {
+                "entity_id": entity_id,
+                "state": data.get("state"),
+                "attributes": data.get("attributes") or {},
+            }
         states = data.get("states") if isinstance(data, dict) else None
         if isinstance(states, dict) and entity_id in states:
-            return str(states[entity_id].get("state") or "")
-        return ""
+            row = states[entity_id]
+            return {
+                "entity_id": entity_id,
+                "state": row.get("state"),
+                "attributes": row.get("attributes") or {},
+            }
+        return None
 
     def call_service(
         self,
@@ -402,6 +601,20 @@ def main() -> None:
             last = raw
             ha.call_service("input_boolean", "turn_on", HA_BUSY)
             try:
+                if is_diagnostics_request(question):
+                    spoken, _report = run_diagnostics(ha, options)
+                    ha.call_service(
+                        "input_text",
+                        "set_value",
+                        HA_REPLY,
+                        {"value": "Diagnostics finished. See bell notification."[:255]},
+                    )
+                    play_err = speak_answer(ha, spoken, options)
+                    if play_err:
+                        print(play_err, flush=True)
+                    ha.call_service("input_text", "set_value", HA_QUERY, {"value": ""})
+                    ha.call_service("input_boolean", "turn_off", HA_BUSY)
+                    continue
                 answer = run_cursor(question, api_key, repository)
             except Exception as exc:
                 answer = f"Cursor failed: {type(exc).__name__}"
