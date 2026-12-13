@@ -1,7 +1,7 @@
-"""Ask Cursor bridge for the phone finder.
+"""Ask Cursor / Jarvis bridge for Home Assistant voice.
 
 Polls Home Assistant for input_text.ask_cursor_query, runs a Cursor cloud
-agent against the nabu git repo, then speaks a short answer on the phone finder.
+agent against the nabu git repo, then announces a short answer on the Echo Dot.
 
 Modes:
   - Home Assistant OS add-on: HA_URL + SUPERVISOR_TOKEN / HA_TOKEN + CURSOR_API_KEY
@@ -31,8 +31,7 @@ OPTIONS_FILE = pathlib.Path("/data/options.json")
 HA_QUERY = "input_text.ask_cursor_query"
 HA_REPLY = "input_text.ask_cursor_reply"
 HA_BUSY = "input_boolean.ask_cursor_busy"
-SPEAKER = "media_player.phone_finder_speaker"
-TTS = "tts.google_translate_en_com"
+SATELLITE = "assist_satellite.echo_dot_3_f3b09c_assist_satellite"
 DEFAULT_REPO = "https://github.com/marpanda00/nabu"
 MAX_SPEECH = 420
 
@@ -77,7 +76,14 @@ def poll_seconds(options: dict[str, Any]) -> float:
 def strip_prefix(sentence: str) -> str:
     text = sentence.strip()
     low = text.lower()
-    for prefix in ("ask cursor ", "ask cursor"):
+    for prefix in (
+        "ask jarvis ",
+        "ask jarvis",
+        "hey jarvis ",
+        "hey jarvis",
+        "ask cursor ",
+        "ask cursor",
+    ):
         if low.startswith(prefix):
             return text[len(prefix) :].strip(" .?!")
     return text.strip(" .?!")
@@ -326,13 +332,10 @@ def main() -> None:
             print(f"answer: {spoken[:160]}", flush=True)
             ha.call_service("input_text", "set_value", HA_REPLY, {"value": spoken[:255]})
             ha.call_service(
-                "tts",
-                "speak",
-                TTS,
-                {
-                    "media_player_entity_id": SPEAKER,
-                    "message": spoken,
-                },
+                "assist_satellite",
+                "announce",
+                SATELLITE,
+                {"message": spoken},
             )
             ha.call_service("input_text", "set_value", HA_QUERY, {"value": ""})
             ha.call_service("input_boolean", "turn_off", HA_BUSY)
