@@ -1,0 +1,31 @@
+{
+  "protocol": "acoustic coordinated reset (CR) neuromodulation",
+  "references": [
+    "Tass et al., Restor Neurol Neurosci 2012;30:137-159",
+    "Tass, Silchenko & Popelka, Sci Rep 2019;9:13607"
+  ],
+  "tinnitus_hz": 8500.0,
+  "spacing": "original",
+  "tones_hz": [
+    6511.0,
+    7650.0,
+    9350.0,
+    11900.0
+  ],
+  "ratios": [
+    0.766,
+    0.9,
+    1.1,
+    1.4
+  ],
+  "cycle_rate_hz": 1.5,
+  "tone_ms": 150.0,
+  "ramp_ms": 10.0,
+  "cycles_on": 3,
+  "cycles_off": 2,
+  "level_dbfs": -18.0,
+  "sample_rate": 48000,
+  "duration_s": 600.0,
+  "seed": 8500,
+  "disclaimer": "Not a medical device and not medical advice. Keep playback well below uncomfortable loudness. Stop if tinnitus worsens."
+}

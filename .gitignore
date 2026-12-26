@@ -8,3 +8,4 @@ __pycache__/
 *.pyc
 _bridge_*.txt
 .DS_Store
+acoustic_cr/*.wav
